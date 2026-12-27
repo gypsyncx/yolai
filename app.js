@@ -1,6 +1,7 @@
 import { alertFor, locate, nextOf, nextStop, onRoute, sleepyText, spoken, thin } from './route.js';
 import { faceSvg } from './drawing.js';
-import { isNo, isYes, parse, variants } from './intent.js?v=5';
+import { isNo, isYes, parse, variants } from './intent.js?v=7';
+import { mount, zoneOf } from './scene.js?v=7';
 import { choose, fromOsrm, fromTomTom, label, osrmUrl, same, tomtomUrl } from './traffic.js?v=4';
 import { fromNominatim, fromPhoton, rank, title } from './places.js?v=3';
 const $ = (i) => document.getElementById(i), store = { get: (k) => { try { return localStorage.getItem(k) || ''; } catch { return ''; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
@@ -80,7 +81,8 @@ function fix({ coords: c, timestamp }) {
   let v = c.speed; if (v == null && prev && timestamp > prev.t) v = Math.hypot((c.latitude - prev.lat) * 110570, (c.longitude - prev.lon) * 111320 * Math.cos(c.latitude * Math.PI / 180)) / ((timestamp - prev.t) / 1000);
   s.speed = Math.max(0, (v || 0) * 3.6); if (s.speed > 250) s.speed = 0;
   if (s.speed > 5) { if (s.last) s.driveMs += Math.min(10000, timestamp - s.last); s.idle = 0; s.last = timestamp; } else { s.idle ||= timestamp; s.last = 0; if (timestamp - s.idle > 900000) { s.driveMs = 0; s.said.delete('rest'); } if (timestamp - s.idle > 300000) s.sleepy = 0; }
-  if (map) { me.setLatLng([s.here.lat, s.here.lon]); if (follow) map.panTo([s.here.lat, s.here.lon], { animate: true }); }
+  if (s.speed > 12) document.body.classList.add('moving'); else if (s.speed < 4) document.body.classList.remove('moving');
+  if (map) { me.setLatLng([s.here.lat, s.here.lon]); if (follow && !$('map').hidden) map.panTo([s.here.lat, s.here.lon], { animate: true }); }
   if (!s.trip || c.accuracy > 150) return;
   const at = locate(s.trip, s.here.lat, s.here.lon, s.km);
   if (at.off > 0.12) { if (++s.off >= 4 && !s.routes && !s.busy && Date.now() - (s.reAt || 0) > 30000) { s.reAt = Date.now(); const u = s.used + s.km; route(s.trip.to, true).then(() => { s.used = u; }).catch(() => {}); } return hud(); }
@@ -104,9 +106,16 @@ function openMap() {
 function showMap() {
   if (!openMap()) return; opts?.remove(); opts = null; line?.remove(); line = L.polyline(s.trip.pts.map((p) => [p.lat, p.lon]), { color: '#e8492f', weight: 7 }).addTo(map); me.bringToFront(); pins();
 }
+/* Rota seçilince karakterli yol görünümü, istenirse harita. */
+function view(v) {
+  const ride = !!s.trip && !s.routes && v !== 'map'; document.body.classList.toggle('ride', ride); $('scene').hidden = !ride; $('map').hidden = ride || (!s.trip && !s.routes); $('mapB').textContent = ride ? 'Harita' : 'Yola dön'; $('back').hidden = true;
+  if (!ride && s.trip && !s.routes && map) { map.invalidateSize(); follow = true; map.setView([s.here.lat, s.here.lon], map.getZoom()); }
+}
+mount($('scene'), () => (s.trip ? { t: Math.min(1, s.km / s.trip.km), speed: s.speed, zone: zoneOf(s.here, s.km, s.trip.km - s.km) } : { t: 0, speed: 0, zone: 'field' }));
+$('mapB').onclick = (e) => { e.stopPropagation(); view(document.body.classList.contains('ride') ? 'map' : 'scene'); };
 $('back').onclick = () => { follow = true; $('back').hidden = true; if (map && s.here) map.panTo([s.here.lat, s.here.lon]); };
 const pins = () => { if (!map) return; marks.clearLayers(); s.places.forEach((p) => { const n = document.createElement('b'); n.textContent = p.name; L.circleMarker([p.lat, p.lon], { radius: 8, color: '#14282a', weight: 2, fillColor: COLOR[p.kind], fillOpacity: 1 }).bindPopup(n).addTo(marks); }); };
-function hud() { const left = Math.max(0, s.trip.km - s.km), m = left / s.trip.km * s.trip.minutes; $('v').textContent = Math.round(s.speed); $('l').textContent = left < 10 ? left.toFixed(1).replace('.', ',') : Math.round(left); $('e').textContent = new Date(Date.now() + m * 60000).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' }); }
+function hud() { const left = Math.max(0, s.trip.km - s.km), m = left / s.trip.km * s.trip.minutes; $('v').textContent = Math.round(s.speed); const nx = s.places.find((p) => p.kind !== 'radar' && p.km > s.km + 0.2); $('nV').textContent = nx ? (nx.km - s.km < 10 ? (nx.km - s.km).toFixed(1).replace('.', ',') : Math.round(nx.km - s.km)) : '–'; $('nT').textContent = nx ? `km, ${nx.name}` : 'mola'; $('l').textContent = left < 10 ? left.toFixed(1).replace('.', ',') : Math.round(left); $('e').textContent = new Date(Date.now() + m * 60000).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' }); }
 
 /* ---------- rota ve yerler ---------- */
 async function get(url, opt = {}, ms = 30000) { const c = new AbortController(), t = setTimeout(() => c.abort(), ms); try { const r = await fetch(url, { ...opt, signal: c.signal }); if (!r.ok) throw new Error('HTTP ' + r.status); return await r.json(); } finally { clearTimeout(t); } }
@@ -125,20 +134,20 @@ async function route(to, again) {
 }
 function activate(r, to, text, again) {
   const id = (s.rid = (s.rid || 0) + 1); s.routes = null; clearTimeout(s.wait); picks(); s.used = s.trip?.to === to ? s.used + s.km : 0; s.trip = { ...r, to }; s.km = 0; s.off = 0; s.busy = false; s.checked = Date.now(); s.said = new Set([...s.said].filter((x) => x === 'rest' || x === 'range')); s.places = []; s.placesOk = false;
-  document.body.classList.add('drive'); $('st').hidden = false; $('set').hidden = true; $('f').hidden = true; $('q').hidden = false; $('eT').textContent = r.live ? 'varış, trafikle' : 'varış, trafiksiz'; showMap(); hud(); follow = true; $('back').hidden = true; if (map) map.setView([s.here.lat, s.here.lon], 15);
+  document.body.classList.add('drive'); $('st').hidden = false; $('set').hidden = true; $('f').hidden = true; $('q').hidden = false; $('eT').textContent = r.live ? 'varış' : 'trafiksiz varış'; showMap(); hud(); follow = true; $('back').hidden = true; if (map) map.setView([s.here.lat, s.here.lon], 15); view('scene');
   if (!again) say(text || `${to.name} için rota hazır. ${spoken(r.km)}, ${r.live ? 'trafikle' : 'trafiksiz'} yaklaşık ${mins(r.minutes)}. Mola yerlerine bakıyorum.`);
   loadPlaces(id, !!text || again);
 }
 /* rota seçimi */
 const jam = (r) => (!r.live ? '' : r.delay >= 2 ? `, ${mins(r.delay)} trafik` : ', trafik açık');
 function offerRoutes(list, to, intro) {
-  s.routes = { list, to, names: label(list), i: 0, keep: !!s.trip }; document.body.classList.add('drive'); $('set').hidden = true; $('f').hidden = true; $('q').hidden = true; picks(); preview();
+  s.routes = { list, to, names: label(list), i: 0, keep: !!s.trip }; view('map'); document.body.classList.add('drive'); $('set').hidden = true; $('f').hidden = true; $('q').hidden = true; picks(); preview();
   const N = ['Birinci', 'İkinci', 'Üçüncü'], tail = list[0].live ? '' : ' Bunlar trafiksiz süreler.';
   say(`${intro || `${N.length >= list.length ? ['', '', 'İki', 'Üç'][list.length] : list.length} rota var.`} ${list.map((r, i) => `${N[i]}, ${s.routes.names[i]} üzerinden ${mins(r.minutes)}${jam(r)}.`).join(' ')}${tail} Hangisi?`);
   // Araç hareket halindeyken cevap gelmezse ekrana bakmak gerekmesin.
   clearTimeout(s.wait); s.wait = setTimeout(function again() { if (!s.routes) return; if (s.speed < 10) { s.wait = setTimeout(again, 15000); return; } if (s.routes.keep) { cancelRoutes(); say('Aynı rotadan devam ediyoruz.'); } else activate(s.routes.list[0], s.routes.to, 'Cevap gelmedi, en hızlı rotayla başlıyorum.'); }, 40000);
 }
-function cancelRoutes() { clearTimeout(s.wait); s.routes = null; picks(); opts?.remove(); opts = null; if (s.trip) { $('q').hidden = false; follow = true; showMap(); map?.setView([s.here.lat, s.here.lon], 15); } else stop(); }
+function cancelRoutes() { clearTimeout(s.wait); s.routes = null; picks(); opts?.remove(); opts = null; if (s.trip) { $('q').hidden = false; follow = true; showMap(); map?.setView([s.here.lat, s.here.lon], 15); view('scene'); } else stop(); }
 function preview() {
   if (!openMap()) return; line?.remove(); opts?.remove(); opts = L.layerGroup().addTo(map); follow = false; const all = [];
   s.routes.list.map((r, i) => [r, i]).sort((a, b) => (a[1] === s.routes.i) - (b[1] === s.routes.i)).forEach(([r, i]) => { const p = r.pts.map((x) => [x.lat, x.lon]), on = i === s.routes.i; all.push(...p); L.polyline(p, { color: '#fff', weight: on ? 12 : 9 }).addTo(opts); L.polyline(p, { color: on ? '#e8492f' : '#5f7f86', weight: on ? 8 : 6 }).on('click', () => { s.routes.i = i; picks(); preview(); }).addTo(opts); });
@@ -162,7 +171,7 @@ async function loadPlaces(id, quiet) {
   const q = `[out:json][timeout:40];(nwr[amenity=fuel]${a(600)};nwr[amenity=cafe][brand=Starbucks]${a(600)};nwr[highway~"^(services|rest_area)$"]${a(600)};node[highway=speed_camera]${a(200)};);out center tags;`;
   try {
     const j = await get('https://overpass-api.de/api/interpreter', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'data=' + encodeURIComponent(q) }, 60000);
-    if (id !== s.rid || !s.trip) return; s.places = onRoute(trip, j.elements || []); s.placesOk = true; pins();
+    if (id !== s.rid || !s.trip) return; s.places = onRoute(trip, j.elements || []); s.placesOk = true; pins(); hud();
     if (!quiet) { const f = nextOf(s.places, 'fuel', s.km), c = nextOf(s.places, 'coffee', s.km); say(`${f ? `İlk benzinlik ${spoken(f.km - s.km)} ileride.` : 'Yolunun üstünde kayıtlı benzinlik bulamadım.'} ${c ? `Starbucks ${spoken(c.km - s.km)} ileride.` : 'Yolunun üstünde Starbucks yok.'}`); }
   } catch { if (id === s.rid && s.trip) { if (!quiet) say('Mola yerlerini alamadım, birazdan yeniden deneyeceğim.'); setTimeout(() => id === s.rid && s.trip && loadPlaces(id, true), 60000); } } finally { end(); }
 }
@@ -194,7 +203,7 @@ function picks() { const a = s.ask, q = s.routes; $('pick').hidden = !a && !q; $
   if (!a) return; a.list.forEach((p, i) => { const b = document.createElement('button'), m = document.createElement('small'); b.textContent = p.name; m.textContent = `${p.area.join(', ')} · ${Math.round(p.km)} km`; b.append(m); b.className = i === a.i ? 'sel' : ''; b.onclick = () => accept(i); $('pick').append(b); }); }
 async function accept(i) { const p = s.ask.list[i]; s.ask = null; picks(); await start({ lat: p.lat, lon: p.lon, name: p.name }); }
 async function start(to) { const end = work('Rota çiziliyor'); say(`Tamam, ${to.name} için rotayı çiziyorum.`); try { s.said = new Set(); await route(to); } catch (e) { diag.net = e.message; showDiag(); say('Rotaya ulaşamadım. İnternetini kontrol edip yeniden söyle.'); } finally { end(); } }
-function stop() { clearTimeout(s.wait); s.routes = null; opts?.remove(); opts = null; s.ask = null; picks(); s.rid = (s.rid || 0) + 1; s.busy = false; s.trip = null; s.places = []; document.body.classList.remove('drive'); $('st').hidden = true; $('map').hidden = true; $('back').hidden = true; follow = true; $('set').hidden = false; $('f').hidden = false; }
+function stop() { clearTimeout(s.wait); s.routes = null; opts?.remove(); opts = null; s.ask = null; picks(); s.rid = (s.rid || 0) + 1; s.busy = false; s.trip = null; s.places = []; document.body.classList.remove('drive', 'ride'); $('scene').hidden = true; $('st').hidden = true; $('map').hidden = true; $('back').hidden = true; follow = true; $('set').hidden = false; $('f').hidden = false; }
 
 /* ---------- kayıtlı yerler: yalnızca bu telefonda durur ---------- */
 const spots = () => { try { return JSON.parse(store.get('yolai-yerler') || '{}'); } catch { return {}; } };
@@ -235,6 +244,7 @@ async function handle(t) {
   if (c.type === 'sos') return say('Güvenli bir yerde dur ve hemen 112’yi ara.');
   if (c.type === 'speed') return say(`Hızın saatte ${Math.round(s.speed)} kilometre.`);
   if (c.type === 'range') { s.range = c.km + s.used + s.km; s.said.delete('range'); return say(`Tamam, menzilin ${c.km} kilometre. Azalınca haber veririm.`); }
+  if (c.type === 'view') { if (!s.trip) return say('Önce nereye gideceğimizi söyle.'); view(c.map ? 'map' : 'scene'); return say(c.map ? 'Harita açık.' : 'Yola döndük.'); }
   if (c.type === 'voice') return say('Ben yol tarifi vermiyorum, yol arkadaşınım. Tarif için haritanı kullan.');
   if (c.type === 'stop') { stop(); return say('Yolculuğu bitirdim. Yeni bir yer söylersen yeniden başlarız.'); }
   if (c.type === 'chat') return chat(t);
