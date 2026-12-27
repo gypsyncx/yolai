@@ -4,7 +4,7 @@ import { isNo, isYes, parse, variants } from './intent.js?v=5';
 import { choose, fromOsrm, fromTomTom, label, osrmUrl, same, tomtomUrl } from './traffic.js?v=4';
 import { fromNominatim, fromPhoton, rank, title } from './places.js?v=3';
 const $ = (i) => document.getElementById(i), store = { get: (k) => { try { return localStorage.getItem(k) || ''; } catch { return ''; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
-const s = { here: null, trip: null, places: [], placesOk: false, km: 0, speed: 0, said: new Set(), off: 0, used: 0, range: null, driveMs: 0, last: 0, idle: 0, sleepy: 0, talking: false, awaiting: true, started: false, log: [], token: 0 };
+const s = { here: null, trip: null, places: [], placesOk: false, km: 0, speed: 0, said: new Set(), off: 0, used: 0, range: null, driveMs: 0, last: 0, idle: 0, sleepy: 0, talking: false, awaiting: true, started: false, token: 0 };
 
 /* ---------- ses ---------- */
 let voice = null; const synth = window.speechSynthesis;
@@ -18,7 +18,7 @@ const showDiag = () => { $('diag').textContent = `Konum: ${diag.gps}. Mikrofon: 
 // YolAI navigasyon değildir: dönüş tarifi vermez. Rota yalnızca öndeki yerleri ve trafiği bilmek içindir.
 const note = (text) => { $('txt').textContent = text; };
 function say(text) {
-  $('txt').textContent = text; if (!synth || !s.started) return;
+  $('txt').textContent = text; if (!synth || !s.started || s.mute) return;
   try { rec?.abort(); } catch {}
   session('playback'); synth.cancel(); const u = new SpeechSynthesisUtterance(text); u.lang = 'tr-TR'; if (voice) u.voice = voice;
   s.talking = true; mic(); const id = ++s.token; let guard;
@@ -44,7 +44,7 @@ $('mic').onclick = () => {
   if (on) { want = false; rec.abort(); mic(); } else { want = true; fails = 0; synth?.cancel(); s.token++; s.talking = false; listen(); }
 };
 // Duyduğunu belli eden kısa ses.
-function beep() { try { ac ||= new AudioContext(); if (ac.state !== 'running') { ac.resume(); } const o = ac.createOscillator(), g = ac.createGain(); o.frequency.value = 880; g.gain.setValueAtTime(0.08, ac.currentTime); g.gain.exponentialRampToValueAtTime(0.001, ac.currentTime + 0.16); o.connect(g).connect(ac.destination); o.start(); o.stop(ac.currentTime + 0.17); } catch {} }
+function beep() { if (s.mute) return; try { ac ||= new AudioContext(); if (ac.state !== 'running') { ac.resume(); } const o = ac.createOscillator(), g = ac.createGain(); o.frequency.value = 880; g.gain.setValueAtTime(0.08, ac.currentTime); g.gain.exponentialRampToValueAtTime(0.001, ac.currentTime + 0.16); o.connect(g).connect(ac.destination); o.start(); o.stop(ac.currentTime + 0.17); } catch {} }
 /* ---------- ses dalgası ---------- */
 // iPhone'da ses tanıma ile ayrı bir mikrofon ölçümü birbirini susturuyor. Orada dalga, tanınan konuşmaya göre hareket eder.
 var energy = 0, level = 0, stream = null, an = null, buf = null, ac = null;
@@ -237,25 +237,32 @@ async function handle(t) {
   if (c.type === 'range') { s.range = c.km + s.used + s.km; s.said.delete('range'); return say(`Tamam, menzilin ${c.km} kilometre. Azalınca haber veririm.`); }
   if (c.type === 'voice') return say('Ben yol tarifi vermiyorum, yol arkadaşınım. Tarif için haritanı kullan.');
   if (c.type === 'stop') { stop(); return say('Yolculuğu bitirdim. Yeni bir yer söylersen yeniden başlarız.'); }
-  if (c.type !== 'chat' && !s.trip) return say('Önce nereye gideceğimizi söyle.');
+  if (c.type === 'chat') return chat(t);
+  if (!s.trip) return say('Önce nereye gideceğimizi söyle.');
   if (c.type === 'traffic' && !s.trip.live && store.get('yolai-tomtom')) return say('Bu rotada trafik bilgisi alamadım. “Başka rota” dersen yeniden bakarım.');
   if (c.type === 'traffic') return say(!s.trip.live ? 'Canlı trafik için ayarlardan TomTom anahtarı eklemen gerekiyor.' : s.trip.delay >= 2 ? `Rotanda yaklaşık ${mins(s.trip.delay)} trafik gecikmesi var.` : 'Rotanda belirgin bir trafik görünmüyor.');
   if (c.type === 'alts') { const end = work('Rotalar aranıyor'); say('Tamam, başka yollara bakıyorum.'); try { const list = await options(await position(), s.trip.to); if (!s.trip) return; return list.length > 1 ? offerRoutes(list, s.trip.to) : say('Şu an başka uygun rota yok.'); } catch { return say('Rotalara ulaşamadım, birazdan yeniden dene.'); } finally { end(); } }
   if (c.type === 'left') return say(`${s.trip.to.name} için ${spoken(s.trip.km - s.km)} kaldı. ${s.trip.live ? 'Trafikle' : 'Trafiksiz'} yaklaşık ${mins((s.trip.km - s.km) / s.trip.km * s.trip.minutes)}.`);
   if (c.type === 'next') { if (!s.placesOk) return say('Mola yerleri henüz gelmedi, biraz sonra yeniden sor.'); const n = c.kind === 'rest' ? nextStop(s.places, s.km) : nextOf(s.places, c.kind, s.km); return say(n ? `Yolunun üstündeki ilk ${WHAT[c.kind]} ${spoken(n.km - s.km)} ileride${c.kind === 'radar' ? '' : `, ${n.name}`}.` : `Önünde, yolunun üstünde kayıtlı ${WHAT[c.kind]} göremiyorum.`); }
-  chat(t);
 }
-async function chat(t) {
-  const key = store.get('yolai-key'); if (!key) return say(`Şunu duydum: ${t}. Bunu anahtarsız cevaplayamıyorum. Bir yere gitmek için “Kadıköy’e gidelim” gibi söyle.`);
-  const end = work('Düşünüyorum'); beep();
-  s.log.push({ role: 'user', content: t }); s.log = s.log.slice(-12); while (s.log[0].role !== 'user') s.log.shift();
-  const near = s.places.filter((p) => p.km > s.km).slice(0, 6).map((p) => `${WHAT[p.kind]} ${p.name} ${spoken(p.km - s.km)}`).join('; ');
-  const system = `Sen YolAI'sın, sürücüye eşlik eden sıcak ve esprili bir kadın yol arkadaşısın. Adın yok. Yapay zekâ olduğunu gizleme. Cevabın sesli okunacak: en çok 3 kısa Türkçe cümle, liste ve emoji yok. Ekrana baktırma. Yorgunsa güvenli yerde mola öner. Trafik, hava ve yer uydurma. Durum: ${s.trip ? `${s.trip.to.name} yolunda, ${Math.round(s.trip.km - s.km)} km kaldı, hız ${Math.round(s.speed)}. Öndekiler: ${near || 'yok'}` : 'rota yok'}.`;
-  try {
-    const j = await get('https://api.anthropic.com/v1/messages', { method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' }, body: JSON.stringify({ model: 'claude-haiku-5-5', max_tokens: 1024, system, messages: s.log }) });
-    const a = (j.content || []).filter((x) => x.type === 'text').map((x) => x.text).join(' ').trim(); if (!a) throw new Error('boş'); s.log.push({ role: 'assistant', content: a }); say(a);
-  } catch (e) { s.log.pop(); say(/401|403/.test(e.message) ? 'Claude anahtarı kabul edilmedi, ayarlardan kontrol et.' : 'Şu an cevap alamadım, birazdan yeniden sor.'); } finally { end(); }
+const chat = (t) => say(/sohbet|konuşalım|dertleş|canım sıkıl/i.test(t) ? 'Sohbet için Claude düğmesine dokun. Araç dururken yap, yol bilgisini ben aktarırım.' : `Şunu duydum: ${t}. Ben rota, trafik, benzinlik, kahve, mola ve kalan yolu cevaplıyorum. Sohbet için Claude düğmesi var.`);
+
+/* ---------- Claude ile birlikte ---------- */
+// Sohbeti Claude'un sesli görüşmesi yapar. Yol bilgisi panoya kopyalanır, YolAI susar ve mikrofonu bırakır.
+function brief() {
+  const clock = (km) => new Date(Date.now() + km / s.trip.km * s.trip.minutes * 60000).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' });
+  const head = 'Uzun yolda bana yol arkadaşı ol. Sesli konuşacağız: kısa ve sıcak konuş, arada kendin konu aç, ekrana bakmamı isteme. Uykum gelirse beni ilk güvenli tesiste durmaya yönlendir.';
+  if (!s.trip) return head;
+  const next = s.places.filter((p) => p.km > s.km && p.kind !== 'radar').slice(0, 10).map((p) => `- ${WHAT[p.kind]}: ${p.name}, ${spoken(p.km - s.km)} ileride, yaklaşık ${clock(p.km - s.km)}`);
+  const cams = s.places.filter((p) => p.km > s.km && p.kind === 'radar').slice(0, 10).map((p) => spoken(p.km - s.km));
+  return [head, '', `Saat ${clock(0)}. ${s.trip.to.name} yolundayım, ${spoken(s.trip.km - s.km)} kaldı, tahmini varış ${clock(s.trip.km - s.km)}${s.trip.live ? ` (trafik gecikmesi ${Math.round(s.trip.delay)} dakika)` : ' (trafiksiz)'}.`, next.length ? `Yolumun üstünde ve benim yönümde olan yerler:\n${next.join('\n')}` : 'Yolumun üstünde kayıtlı mola yeri bulunamadı.', cams.length ? `Kayıtlı sabit hız kameraları: ${cams.join(', ')} sonra.` : '', 'Mesafeler şu ana göre. Canlı konumumu göremiyorsun, geçen süreye göre tahmin et ve emin değilsen bana sor. Listede olmayan yer uydurma.'].filter(Boolean).join('\n');
 }
+function quiet(on) { s.mute = on; want = !on; if (on) { try { rec?.abort(); } catch {} synth?.cancel(); s.token++; s.talking = false; session('ambient'); } else { fails = 0; listen(); } $('cl').hidden = !on; $('mic').hidden = on; $('wave').hidden = on || !s.started; mic(); }
+$('clB').onclick = async () => {
+  const text = brief(); quiet(true); $('clT').value = text; let ok = false; try { await navigator.clipboard.writeText(text); ok = true; } catch {}
+  $('clM').textContent = ok ? 'Yol bilgisi kopyalandı. Claude’u aç, yeni sohbete yapıştırıp gönder, sonra sesli görüşmeyi başlat.' : 'Aşağıdaki yazıyı kopyala, Claude’da yeni sohbete yapıştır, sonra sesli görüşmeyi başlat.'; $('clT').hidden = ok; $('txt').textContent = 'Claude konuşurken ben susuyorum. Uyarılarım burada yazı olarak görünür.';
+};
+$('clX').onclick = () => { quiet(false); say('Yeniden buradayım.'); };
 $('q').onclick = (e) => { const q = e.target.dataset.q; if (q) handle(q); };
 $('f').onsubmit = (e) => { e.preventDefault(); const t = $('d').value.trim(); if (!t) return; $('d').value = ''; $('d').blur(); if (!s.started) { s.started = true; startGps(); wake(); $('q').hidden = false; $('wave').hidden = false; mic(); } handle(t); };
 const trUI = () => { const k = !!store.get('yolai-tomtom'); $('tr').hidden = k; $('trX').hidden = !k; $('trT').textContent = k ? 'Canlı trafik açık.' : 'Canlı trafik kapalı.'; };
@@ -266,4 +273,3 @@ $('trB').onclick = async () => {
   catch (e) { diag.net = `TomTom ${e.message}`; showDiag(); $('trM').textContent = /40[13]/.test(e.message) ? 'TomTom bu anahtarı kabul etmedi. Yeni açtıysan birkaç dakika sonra yeniden dene.' : e.message === 'kayıt' ? 'Telefona kaydedemedim. Safari’de gizli sekme açıksa normal sekmede dene.' : 'TomTom’a ulaşamadım. İnternetini kontrol edip yeniden dene.'; } finally { $('trB').disabled = false; }
 };
 $('trX').onclick = () => { store.set('yolai-tomtom', ''); trUI(); }; trUI();
-$('key').value = store.get('yolai-key'); $('key').onchange = (e) => store.set('yolai-key', e.target.value.trim());
