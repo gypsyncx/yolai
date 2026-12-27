@@ -13,6 +13,8 @@ export function parse(raw) {
   if (/starbucks|kahve/.test(t)) return { type: 'next', kind: 'coffee' };
   if (/benzin|mazot|yakıt|petrol|istasyon/.test(t)) return { type: 'next', kind: 'fuel' };
   if (/dinlenme|tesis|mola|tuvalet/.test(t)) return { type: 'next', kind: 'rest' };
+  if (/(alternatif|başka|farklı) (bir )?(rota|yol|güzergah)|rotaları göster/.test(t)) return { type: 'alts' };
+  if (/trafik/.test(t)) return { type: 'traffic' };
   if (/radar|kamera/.test(t)) return { type: 'next', kind: 'radar' };
   if (/kaç(la| kilometre hız)|hızım/.test(t)) return { type: 'speed' };
   if (/ne kadar (kaldı|var)|kaç (kilometre|dakika|saat) (kaldı|var)|ne zaman var/.test(t)) return { type: 'left' };
