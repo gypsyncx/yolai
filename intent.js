@@ -4,6 +4,7 @@ const STOP = /^(evet|hayır|tamam|şimdi|hadi|lütfen|ben|biz|peki|ee|beni|bizi|
 export function parse(raw) {
   const t = low(raw);
   if (/uykum|uyku(m)? (geldi|var|bastır)|gözlerim kapan|uyuyakal/.test(t)) return { type: 'sleep' };
+  if (/(navigasyon|tarif|yönlendirme)/.test(t) && /ses|sus|sessiz|tarif/.test(t) && /(kapat|sus|sessiz|isteme|duymak|aç)/.test(t)) return { type: 'voice', on: /\baç/.test(t) && !/isteme|kapat/.test(t) };
   if (/112|kaza yap|ambulans/.test(t)) return { type: 'sos' };
   if (/(yolculuğu|rotayı|navigasyonu) (bitir|kapat|iptal|durdur)|^(bitir|vardık|geldik)$/.test(t)) return { type: 'stop' };
   const spot = /(^|\s)(iş yer|iş|ofis)[a-zçğıöşü]*(\s|,|$)/.test(t) ? 'iş' : /(^|\s)ev(i|im|imi|imiz|de|deyim|imde|in|e)?(\s|,|$)/.test(t) ? 'ev' : null;

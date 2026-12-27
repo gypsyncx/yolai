@@ -1,6 +1,6 @@
 import { alertFor, locate, nextOf, nextStop, onRoute, sleepyText, spoken, thin } from './route.js';
 import { faceSvg } from './drawing.js';
-import { isNo, isYes, parse, variants } from './intent.js?v=4';
+import { isNo, isYes, parse, variants } from './intent.js?v=5';
 import { choose, fromOsrm, fromTomTom, label, osrmUrl, same, tomtomUrl } from './traffic.js?v=4';
 import { fromNominatim, fromPhoton, rank, title } from './places.js?v=3';
 const $ = (i) => document.getElementById(i), store = { get: (k) => { try { return localStorage.getItem(k) || ''; } catch { return ''; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
@@ -15,6 +15,8 @@ const session = (t) => { try { if (navigator.audioSession) navigator.audioSessio
 const diag = { gps: 'bekleniyor', mic: SR0() ? 'hazır' : 'bu tarayıcıda yok', net: '' };
 function SR0() { return window.SpeechRecognition || window.webkitSpeechRecognition; }
 const showDiag = () => { $('diag').textContent = `Konum: ${diag.gps}. Mikrofon: ${diag.mic}.${diag.net ? ` Son hata: ${diag.net}.` : ''}`; };
+// YolAI navigasyon değildir: dönüş tarifi vermez. Rota yalnızca öndeki yerleri ve trafiği bilmek içindir.
+const note = (text) => { $('txt').textContent = text; };
 function say(text) {
   $('txt').textContent = text; if (!synth || !s.started) return;
   try { rec?.abort(); } catch {}
@@ -86,15 +88,17 @@ function fix({ coords: c, timestamp }) {
   if (s.trip.km - s.km < 0.08) { say('Geldik. Geçmiş olsun.'); return stop(); }
   if (s.talking || s.routes) return;
   if (s.sleepy && s.speed > 5 && Date.now() - s.sleepy > 180000) { s.sleepy = Date.now(); return say(sleepyText(s.places, s.km)); }
-  const text = alertFor({ places: s.places, steps: s.trip.steps, km: s.km, speed: s.speed, range: s.range == null ? null : s.range - s.used - s.km, driveMin: s.driveMs / 60000, said: s.said, hour: new Date().getHours() });
+  const text = alertFor({ places: s.places, steps: [], km: s.km, speed: s.speed, range: s.range == null ? null : s.range - s.used - s.km, driveMin: s.driveMs / 60000, said: s.said, hour: new Date().getHours() });
   if (text) say(text);
 }
 
 /* ---------- harita ---------- */
-let map = null, me, line, marks, opts = null, follow = true; const COLOR = { fuel: '#ffc531', coffee: '#1f7a55', rest: '#2f9297', radar: '#e8492f' };
+let map = null, me, line, marks, opts = null, flow = null, flowAt = 0, follow = true; const COLOR = { fuel: '#ffc531', coffee: '#1f7a55', rest: '#2f9297', radar: '#e8492f' };
 function openMap() {
   if (!window.L) return false; $('map').hidden = false;
   if (!map) { map = L.map('map', { zoomControl: false, touchZoom: 'center', doubleClickZoom: 'center' }).setView([s.here.lat, s.here.lon], 15); map.attributionControl.setPosition('topright'); L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(map); me = L.circleMarker([s.here.lat, s.here.lon], { radius: 11, color: '#fff', weight: 4, fillColor: '#1668d6', fillOpacity: 1 }).addTo(map); marks = L.layerGroup().addTo(map); map.on('dragstart', () => { follow = false; $('back').hidden = false; }); }
+  // Trafik renkleri: yeşil açık, kırmızı yoğun. Beş dakikada bir yenilenir.
+  const k = store.get('yolai-tomtom'); if (k && (!flow || Date.now() - flowAt > 300000)) { flow?.remove(); flowAt = Date.now(); flow = L.tileLayer(`https://api.tomtom.com/traffic/map/4/tile/flow/relative0/{z}/{x}/{y}.png?key=${encodeURIComponent(k)}`, { maxZoom: 19, opacity: 0.75, attribution: '© TomTom' }).addTo(map); }
   map.invalidateSize(); return true;
 }
 function showMap() {
@@ -115,15 +119,15 @@ async function route(to, again) {
   s.busy = true; const id = (s.rid = (s.rid || 0) + 1);
   try {
     const from = await position(), list = await options(from, to); if (id !== s.rid) return; if (!list.length) throw new Error('rota');
-    if (again || list.length === 1) return activate(list[0], to, again ? 'Yoldan ayrıldık, yeni rota çizdim.' : null);
+    if (again || list.length === 1) return activate(list[0], to, null, again);
     offerRoutes(list, to);
   } finally { if (id === s.rid) s.busy = false; }
 }
-function activate(r, to, text) {
+function activate(r, to, text, again) {
   const id = (s.rid = (s.rid || 0) + 1); s.routes = null; clearTimeout(s.wait); picks(); s.used = s.trip?.to === to ? s.used + s.km : 0; s.trip = { ...r, to }; s.km = 0; s.off = 0; s.busy = false; s.checked = Date.now(); s.said = new Set([...s.said].filter((x) => x === 'rest' || x === 'range')); s.places = []; s.placesOk = false;
   document.body.classList.add('drive'); $('st').hidden = false; $('set').hidden = true; $('f').hidden = true; $('q').hidden = false; $('eT').textContent = r.live ? 'varış, trafikle' : 'varış, trafiksiz'; showMap(); hud(); follow = true; $('back').hidden = true; if (map) map.setView([s.here.lat, s.here.lon], 15);
-  say(text || `${to.name} için rota hazır. ${spoken(r.km)}, ${r.live ? 'trafikle' : 'trafiksiz'} yaklaşık ${mins(r.minutes)}. Mola yerlerine bakıyorum.`);
-  loadPlaces(id, !!text);
+  if (!again) say(text || `${to.name} için rota hazır. ${spoken(r.km)}, ${r.live ? 'trafikle' : 'trafiksiz'} yaklaşık ${mins(r.minutes)}. Mola yerlerine bakıyorum.`);
+  loadPlaces(id, !!text || again);
 }
 /* rota seçimi */
 const jam = (r) => (!r.live ? '' : r.delay >= 2 ? `, ${mins(r.delay)} trafik` : ', trafik açık');
@@ -142,6 +146,7 @@ function preview() {
 }
 /* yolda trafik denetimi: 5 dakikada bir */
 async function watchTraffic() {
+  if (s.trip && !$('map').hidden && !document.hidden) openMap();
   if (!s.trip?.live || s.busy || s.routes || s.ask || s.speed < 5 || s.trip.km - s.km < 5 || Date.now() - s.checked < 300000) return; s.checked = Date.now(); const id = s.rid, to = s.trip.to;
   try {
     const list = await options(s.here, to); if (id !== s.rid || !s.trip || s.routes || !list[0]?.live) return;
@@ -159,7 +164,7 @@ async function loadPlaces(id, quiet) {
     const j = await get('https://overpass-api.de/api/interpreter', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'data=' + encodeURIComponent(q) }, 60000);
     if (id !== s.rid || !s.trip) return; s.places = onRoute(trip, j.elements || []); s.placesOk = true; pins();
     if (!quiet) { const f = nextOf(s.places, 'fuel', s.km), c = nextOf(s.places, 'coffee', s.km); say(`${f ? `İlk benzinlik ${spoken(f.km - s.km)} ileride.` : 'Yolunun üstünde kayıtlı benzinlik bulamadım.'} ${c ? `Starbucks ${spoken(c.km - s.km)} ileride.` : 'Yolunun üstünde Starbucks yok.'}`); }
-  } catch { if (id === s.rid && s.trip) { say('Mola yerlerini alamadım, birazdan yeniden deneyeceğim.'); setTimeout(() => id === s.rid && s.trip && loadPlaces(id, true), 60000); } } finally { end(); }
+  } catch { if (id === s.rid && s.trip) { if (!quiet) say('Mola yerlerini alamadım, birazdan yeniden deneyeceğim.'); setTimeout(() => id === s.rid && s.trip && loadPlaces(id, true), 60000); } } finally { end(); }
 }
 const mins = (m) => { m = Math.max(1, Math.round(m)); return m < 60 ? `${m} dakika` : `${Math.floor(m / 60)} saat${m % 60 ? ` ${m % 60} dakika` : ''}`; };
 // İşin sürdüğünü ekranda gösterir. Her iş kendi yazısını kapatır.
@@ -230,8 +235,10 @@ async function handle(t) {
   if (c.type === 'sos') return say('Güvenli bir yerde dur ve hemen 112’yi ara.');
   if (c.type === 'speed') return say(`Hızın saatte ${Math.round(s.speed)} kilometre.`);
   if (c.type === 'range') { s.range = c.km + s.used + s.km; s.said.delete('range'); return say(`Tamam, menzilin ${c.km} kilometre. Azalınca haber veririm.`); }
+  if (c.type === 'voice') return say('Ben yol tarifi vermiyorum, yol arkadaşınım. Tarif için haritanı kullan.');
   if (c.type === 'stop') { stop(); return say('Yolculuğu bitirdim. Yeni bir yer söylersen yeniden başlarız.'); }
   if (c.type !== 'chat' && !s.trip) return say('Önce nereye gideceğimizi söyle.');
+  if (c.type === 'traffic' && !s.trip.live && store.get('yolai-tomtom')) return say('Bu rotada trafik bilgisi alamadım. “Başka rota” dersen yeniden bakarım.');
   if (c.type === 'traffic') return say(!s.trip.live ? 'Canlı trafik için ayarlardan TomTom anahtarı eklemen gerekiyor.' : s.trip.delay >= 2 ? `Rotanda yaklaşık ${mins(s.trip.delay)} trafik gecikmesi var.` : 'Rotanda belirgin bir trafik görünmüyor.');
   if (c.type === 'alts') { const end = work('Rotalar aranıyor'); say('Tamam, başka yollara bakıyorum.'); try { const list = await options(await position(), s.trip.to); if (!s.trip) return; return list.length > 1 ? offerRoutes(list, s.trip.to) : say('Şu an başka uygun rota yok.'); } catch { return say('Rotalara ulaşamadım, birazdan yeniden dene.'); } finally { end(); } }
   if (c.type === 'left') return say(`${s.trip.to.name} için ${spoken(s.trip.km - s.km)} kaldı. ${s.trip.live ? 'Trafikle' : 'Trafiksiz'} yaklaşık ${mins((s.trip.km - s.km) / s.trip.km * s.trip.minutes)}.`);
@@ -251,5 +258,12 @@ async function chat(t) {
 }
 $('q').onclick = (e) => { const q = e.target.dataset.q; if (q) handle(q); };
 $('f').onsubmit = (e) => { e.preventDefault(); const t = $('d').value.trim(); if (!t) return; $('d').value = ''; $('d').blur(); if (!s.started) { s.started = true; startGps(); wake(); $('q').hidden = false; $('wave').hidden = false; mic(); } handle(t); };
-$('tkey').value = store.get('yolai-tomtom'); $('tkey').onchange = (e) => store.set('yolai-tomtom', e.target.value.trim());
+const trUI = () => { const k = !!store.get('yolai-tomtom'); $('tr').hidden = k; $('trX').hidden = !k; $('trT').textContent = k ? 'Canlı trafik açık.' : 'Canlı trafik kapalı.'; };
+$('trB').onclick = async () => {
+  const k = $('tkey').value.trim(); if (k.length < 16) { $('trM').textContent = 'Anahtar eksik görünüyor, tamamını kopyalayıp yapıştır.'; return; }
+  $('trB').disabled = true; $('trM').textContent = 'Deniyorum…';
+  try { const l = fromTomTom(await get(tomtomUrl({ lat: 40.9908, lon: 29.0238 }, { lat: 41.0422, lon: 29.0083 }, k))); if (!l.length) throw new Error('boş'); store.set('yolai-tomtom', k); if (store.get('yolai-tomtom') !== k) throw new Error('kayıt'); $('tkey').value = ''; trUI(); s.started ? say('Canlı trafik açıldı.') : note('Canlı trafik açıldı. Başla’ya basıp nereye gideceğimizi söyle.'); }
+  catch (e) { diag.net = `TomTom ${e.message}`; showDiag(); $('trM').textContent = /40[13]/.test(e.message) ? 'TomTom bu anahtarı kabul etmedi. Yeni açtıysan birkaç dakika sonra yeniden dene.' : e.message === 'kayıt' ? 'Telefona kaydedemedim. Safari’de gizli sekme açıksa normal sekmede dene.' : 'TomTom’a ulaşamadım. İnternetini kontrol edip yeniden dene.'; } finally { $('trB').disabled = false; }
+};
+$('trX').onclick = () => { store.set('yolai-tomtom', ''); trUI(); }; trUI();
 $('key').value = store.get('yolai-key'); $('key').onchange = (e) => store.set('yolai-key', e.target.value.trim());
